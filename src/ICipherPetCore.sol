@@ -141,6 +141,18 @@ interface ICipherPetCore {
         view
         returns (address[] memory targets);
 
+    /// @notice D4 — 资金池实时健康度
+    /// @return heldUSDT       合约链上 USDT 余额（含意外 transfer-in）
+    /// @return totalVaultLocked 所有 vault 余额之和（合约欠用户的总数）
+    /// @return surplus        heldUSDT - totalVaultLocked（≥ 0 时安全；>0 通常源于他人直接转账，可被任意人 rescue 是个 future 决策）
+    function getPoolStatus()
+        external
+        view
+        returns (uint256 heldUSDT, uint128 totalVaultLocked, uint256 surplus);
+
+    /// @notice 资金池总锁仓（所有 vault 余额之和；O(1) 读取）
+    function totalVaultLocked() external view returns (uint128);
+
     // =============================================================
     //                    IMMUTABLE CONFIG VIEW
     // =============================================================

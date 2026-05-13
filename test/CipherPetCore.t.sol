@@ -290,26 +290,39 @@ contract CipherPetCoreTest is Test {
     }
 
     function test_Challenge_AcceptsLargeAmount_NoCap() public {
-        // v2 移除 MAX_STAKE，验证超大押注仍能进入合约（卡点变成防御者 vault 余额）
+        // v3 对称：MAX_STAKE 已移除，验证超大押注仍能进入合约（卡点变成双方 vault 余额）
         _summonAll();
-        // ALICE 存入 2000 USDT 作防御金
-        vm.prank(ALICE);
-        core.deposit(2 * K_USDT);
-
-        // BOB 钱包要够 1500 USDT （比旧 MAX 10 USDT 高 150 倍）
         uint128 huge = 1500 * ONE_USDT;
+
+        // 双方都需在 vault 存够
+        usdt.mint(ALICE, huge);
         usdt.mint(BOB, huge);
+        vm.prank(ALICE);
+        core.deposit(huge);
         vm.prank(BOB);
-        usdt.approve(address(core), huge);
+        core.deposit(huge);
 
         vm.prank(BOB);
         core.challenge(ALICE, huge);
         // 应当能正常执行而不 revert，不必断言胜负
     }
 
+    function test_Challenge_RevertIfChallengerVaultInsufficient() public {
+        _summonAll();
+        // 仅 ALICE 存了钱，BOB（挑战者）vault 为 0
+        vm.prank(ALICE);
+        core.deposit(TEN_USDT);
+
+        vm.expectRevert(abi.encodeWithSelector(ICipherPetCore.InsufficientVaultBalance.selector, 0, ONE_USDT));
+        vm.prank(BOB);
+        core.challenge(ALICE, ONE_USDT);
+    }
+
     function test_Challenge_RevertIfDefenderVaultInsufficient() public {
         _summonAll();
-        // ALICE 没存钱
+        // 挑战者 BOB 有 vault，防御者 ALICE 无 vault
+        vm.prank(BOB);
+        core.deposit(TEN_USDT);
 
         vm.expectRevert(abi.encodeWithSelector(ICipherPetCore.InsufficientVaultBalance.selector, 0, ONE_USDT));
         vm.prank(BOB);
@@ -321,16 +334,17 @@ contract CipherPetCoreTest is Test {
 
         vm.prank(ALICE);
         core.deposit(TEN_USDT); // A vault = 10
+        vm.prank(BOB);
+        core.deposit(TEN_USDT); // B vault = 10
 
-        uint256 bobBalBefore = usdt.balanceOf(BOB);
+        uint256 bobWalletBefore = usdt.balanceOf(BOB);
+        uint256 aliceWalletBefore = usdt.balanceOf(ALICE);
 
         // 构造一个让 defender 赢的 seed：通过 vm.roll/warp 调整 blockhash/timestamp/prevrandao
-        // 由于 seed & 1 的不确定性，我们用循环搜索一个 defender-win 的场景
         bool foundDefenderWin;
         for (uint256 i; i < 50; i++) {
             vm.warp(block.timestamp + 1);
             vm.roll(block.number + 1);
-            // simulate the call
             bytes32 seed = keccak256(
                 abi.encodePacked(
                     BOB,
@@ -355,8 +369,11 @@ contract CipherPetCoreTest is Test {
 
         // A 赢：A.vault = (10 - 1) + 2 = 11
         assertEq(core.getBalance(ALICE), TEN_USDT - ONE_USDT + ONE_USDT * 2);
-        // B 钱包扣了 1 USDT 没赢回
-        assertEq(usdt.balanceOf(BOB), bobBalBefore - ONE_USDT);
+        // B 输：B.vault = 10 - 1 = 9
+        assertEq(core.getBalance(BOB), TEN_USDT - ONE_USDT);
+        // 钱包不变（vault 闭环）
+        assertEq(usdt.balanceOf(BOB), bobWalletBefore);
+        assertEq(usdt.balanceOf(ALICE), aliceWalletBefore);
         // 战绩
         ICipherPetCore.Vault memory aVault = core.getVault(ALICE);
         ICipherPetCore.Vault memory bVault = core.getVault(BOB);
@@ -369,8 +386,11 @@ contract CipherPetCoreTest is Test {
 
         vm.prank(ALICE);
         core.deposit(TEN_USDT);
+        vm.prank(BOB);
+        core.deposit(TEN_USDT);
 
-        uint256 bobBalBefore = usdt.balanceOf(BOB);
+        uint256 bobWalletBefore = usdt.balanceOf(BOB);
+        uint256 aliceWalletBefore = usdt.balanceOf(ALICE);
 
         // 搜索一个 challenger-win 的场景
         bool foundChallengerWin;
@@ -401,8 +421,11 @@ contract CipherPetCoreTest is Test {
 
         // A 输：A.vault = 10 - 1 = 9
         assertEq(core.getBalance(ALICE), TEN_USDT - ONE_USDT);
-        // B 净赚 1：钱包 = 原 - 1（押注） + 2（奖金）= 原 + 1
-        assertEq(usdt.balanceOf(BOB), bobBalBefore + ONE_USDT);
+        // B 赢：B.vault = (10 - 1) + 2 = 11
+        assertEq(core.getBalance(BOB), TEN_USDT - ONE_USDT + ONE_USDT * 2);
+        // 钱包不变（vault 闭环）
+        assertEq(usdt.balanceOf(BOB), bobWalletBefore);
+        assertEq(usdt.balanceOf(ALICE), aliceWalletBefore);
         // 战绩
         ICipherPetCore.Vault memory aVault = core.getVault(ALICE);
         ICipherPetCore.Vault memory bVault = core.getVault(BOB);
@@ -417,6 +440,8 @@ contract CipherPetCoreTest is Test {
     function testFuzz_Challenge_BattleLogged(uint8 randAmount) public {
         _summonAll();
         vm.prank(ALICE);
+        core.deposit(K_USDT);
+        vm.prank(BOB);
         core.deposit(K_USDT);
 
         // amount in [1, 10] USDT
@@ -435,10 +460,9 @@ contract CipherPetCoreTest is Test {
 
     function test_FairnessOverTrials() public {
         _summonAll();
+        // 双方 vault 都填满（v3: 挑战者也从 vault 扣）
         vm.prank(ALICE);
         core.deposit(K_USDT);
-
-        // 让 ALICE 也能挑战 BOB（互相，且双方 vault 充足）
         vm.prank(BOB);
         core.deposit(K_USDT);
 
@@ -451,18 +475,15 @@ contract CipherPetCoreTest is Test {
             vm.roll(block.number + 1);
             vm.warp(block.timestamp + 12);
 
-            // 由 CAROL 触发 — 但 CAROL 没存钱，所以让 CAROL 挑战 ALICE 不行
-            // 这里改用 BOB 挑战 ALICE
-            // BOB vault 余额不变（挑战者从钱包扣）
-            // ALICE vault 可能因输赢变化，注意 reset
-            uint128 startBal = core.getBalance(ALICE);
-            if (startBal < ONE_USDT) {
-                // ALICE 没钱了 → withdraw + redeposit reset
-                if (startBal > 0) {
-                    vm.prank(ALICE);
-                    core.withdraw(startBal);
-                }
+            // ALICE & BOB 双方 vault 余额都可能上下波动，低于 1 USDT 时各自补充到 10 USDT
+            uint128 aBal = core.getBalance(ALICE);
+            if (aBal < ONE_USDT) {
                 vm.prank(ALICE);
+                core.deposit(TEN_USDT);
+            }
+            uint128 bBal = core.getBalance(BOB);
+            if (bBal < ONE_USDT) {
+                vm.prank(BOB);
                 core.deposit(TEN_USDT);
             }
 
@@ -494,21 +515,26 @@ contract CipherPetCoreTest is Test {
         _summonAll();
         vm.prank(ALICE);
         core.deposit(K_USDT);
+        vm.prank(BOB);
+        core.deposit(K_USDT);
 
         // 5 场战斗
         for (uint256 i = 0; i < 5; i++) {
             vm.roll(block.number + 1);
             vm.warp(block.timestamp + 60);
-            vm.prank(BOB);
-            core.challenge(ALICE, ONE_USDT);
-            // 补满 ALICE vault
-            uint128 bal = core.getBalance(ALICE);
-            if (bal < K_USDT / 2) {
-                vm.prank(ALICE);
-                if (bal > 0) core.withdraw(bal);
+            // 补满双方 vault（v3: 挑战者也吃 vault）
+            uint128 aBal = core.getBalance(ALICE);
+            if (aBal < ONE_USDT) {
                 vm.prank(ALICE);
                 core.deposit(K_USDT);
             }
+            uint128 bBal = core.getBalance(BOB);
+            if (bBal < ONE_USDT) {
+                vm.prank(BOB);
+                core.deposit(K_USDT);
+            }
+            vm.prank(BOB);
+            core.challenge(ALICE, ONE_USDT);
         }
 
         ICipherPetCore.BattleLog[] memory page1 = core.getUserBattles(BOB, 0, 3);
@@ -547,6 +573,8 @@ contract CipherPetCoreTest is Test {
         _summonAll();
         vm.prank(ALICE);
         core.deposit(K_USDT);
+        vm.prank(BOB);
+        core.deposit(K_USDT);
 
         vm.prank(BOB);
         core.challenge(ALICE, ONE_USDT);
@@ -555,6 +583,99 @@ contract CipherPetCoreTest is Test {
         assertEq(ts, 3);
         assertEq(tb, 1);
         assertEq(tv, ONE_USDT * 2); // 双方押注总额
+    }
+
+    // ============================================================
+    //                  POOL / ACCOUNTING TESTS (v3)
+    // ============================================================
+
+    function test_PoolStatus_DepositWithdraw() public {
+        _summonAll();
+        // 初始
+        (uint256 held0, uint128 locked0, uint256 surplus0) = core.getPoolStatus();
+        assertEq(held0, 0);
+        assertEq(locked0, 0);
+        assertEq(surplus0, 0);
+        assertEq(core.totalVaultLocked(), 0);
+
+        // ALICE 存 10 USDT
+        vm.prank(ALICE);
+        core.deposit(TEN_USDT);
+        assertEq(core.totalVaultLocked(), TEN_USDT);
+
+        // BOB 存 5 USDT
+        vm.prank(BOB);
+        core.deposit(5 * ONE_USDT);
+
+        (uint256 held1, uint128 locked1, uint256 surplus1) = core.getPoolStatus();
+        assertEq(held1, TEN_USDT + 5 * ONE_USDT);
+        assertEq(locked1, TEN_USDT + 5 * ONE_USDT);
+        assertEq(surplus1, 0);
+
+        // ALICE withdraw 3
+        vm.prank(ALICE);
+        core.withdraw(3 * ONE_USDT);
+        assertEq(core.totalVaultLocked(), TEN_USDT + 5 * ONE_USDT - 3 * ONE_USDT);
+    }
+
+    function test_PoolStatus_ChallengeNetsZero() public {
+        _summonAll();
+        vm.prank(ALICE);
+        core.deposit(TEN_USDT);
+        vm.prank(BOB);
+        core.deposit(TEN_USDT);
+
+        uint128 lockedBefore = core.totalVaultLocked();
+        (uint256 heldBefore, , ) = core.getPoolStatus();
+
+        vm.prank(BOB);
+        core.challenge(ALICE, 2 * ONE_USDT);
+
+        // 资金池守恒：挑战不改变总锁仓与持仓
+        assertEq(core.totalVaultLocked(), lockedBefore);
+        (uint256 heldAfter, uint128 lockedAfter, uint256 surplusAfter) = core.getPoolStatus();
+        assertEq(heldAfter, heldBefore);
+        assertEq(lockedAfter, lockedBefore);
+        assertEq(surplusAfter, 0);
+
+        // 双方余额之和不变
+        assertEq(core.getBalance(ALICE) + core.getBalance(BOB), 2 * TEN_USDT);
+    }
+
+    function test_PoolStatus_SurplusOnDirectTransfer() public {
+        _summonAll();
+        vm.prank(ALICE);
+        core.deposit(ONE_USDT);
+
+        // 模拟意外转账：直接给合约转 5 USDT
+        usdt.mint(address(this), 5 * ONE_USDT);
+        usdt.transfer(address(core), 5 * ONE_USDT);
+
+        (uint256 held, uint128 locked, uint256 surplus) = core.getPoolStatus();
+        assertEq(held, ONE_USDT + 5 * ONE_USDT);
+        assertEq(locked, ONE_USDT);
+        assertEq(surplus, 5 * ONE_USDT);
+    }
+
+    function test_Challenge_EmitsThreeVaultEvents() public {
+        _summonAll();
+        vm.prank(ALICE);
+        core.deposit(TEN_USDT);
+        vm.prank(BOB);
+        core.deposit(TEN_USDT);
+
+        vm.recordLogs();
+        vm.prank(BOB);
+        core.challenge(ALICE, ONE_USDT);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        uint256 vbcCount;
+        bytes32 vbcTopic = keccak256("VaultBalanceChanged(address,uint128,int128)");
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].topics[0] == vbcTopic) vbcCount++;
+        }
+        // 挑战者 / 防御者 / 赢家 各一条
+        assertEq(vbcCount, 3);
     }
 
     // ============================================================

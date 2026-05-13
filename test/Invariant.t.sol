@@ -60,8 +60,9 @@ contract Handler is Test {
         address ch = _pickActor(chSeed);
         address d = _pickActor(dSeed);
         if (ch == d) return;
-        // v2: 无 MAX_STAKE，给 fuzz 一个合理上限避免溢出，下限走 MIN_STAKE
+        // v3: 对称扣 vault，双方 vault 都需 ≥ amount，否则跳过
         amount = uint128(bound(amount, core.MIN_STAKE_PER_BATTLE(), 1e10));
+        if (core.getBalance(ch) < amount) return;
         if (core.getBalance(d) < amount) return;
 
         vm.roll(block.number + 1);
@@ -95,6 +96,24 @@ contract InvariantTest is Test {
             totalVaults += core.getBalance(handler.actors(i));
         }
         assertGe(contractBal, totalVaults, "contract underfunded vs vaults");
+    }
+
+    /// @notice v3 资金池计数器一致性：totalVaultLocked == sum(vault.balance)
+    function invariant_TotalVaultLockedMatchesSum() public view {
+        uint256 sumBalances;
+        for (uint256 i = 0; i < 5; i++) {
+            sumBalances += core.getBalance(handler.actors(i));
+        }
+        assertEq(uint256(core.totalVaultLocked()), sumBalances, "totalVaultLocked drift");
+    }
+
+    /// @notice v3 资金池守恒：合约持仓 >= totalVaultLocked（差额为意外转入的 surplus）
+    function invariant_HeldGECounter() public view {
+        assertGe(
+            usdt.balanceOf(address(core)),
+            uint256(core.totalVaultLocked()),
+            "contract held < locked counter"
+        );
     }
 
     /// @notice totalSummoned 永远是 5（Handler 设置的固定数）

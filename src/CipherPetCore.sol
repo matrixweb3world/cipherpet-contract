@@ -62,6 +62,11 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
     uint256 public totalBattles;
     uint256 public totalVolume;
 
+    /// @inheritdoc ICipherPetCore
+    /// @dev 资金池实时锁仓：sum(_vaults[*].balance)。
+    ///      deposit +=, withdraw -=，challenge 内部净零（双方各 -amount + 赢家 +2*amount）。
+    uint128 public override totalVaultLocked;
+
     // =============================================================
     //                        CONSTRUCTOR
     // =============================================================
@@ -131,6 +136,7 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
         // ===== Effects =====
         v.balance = newBalance;
         v.lastUpdated = uint64(block.timestamp);
+        totalVaultLocked += amount;
 
         // ===== Interaction =====
         stakeTokenAddr.safeTransferFrom(msg.sender, address(this), amount);
@@ -148,6 +154,7 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
         // ===== Effects =====
         v.balance -= amount;
         v.lastUpdated = uint64(block.timestamp);
+        totalVaultLocked -= amount;
 
         // ===== Interaction =====
         stakeTokenAddr.safeTransfer(msg.sender, amount);
@@ -160,6 +167,11 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
     // =============================================================
 
     /// @inheritdoc ICipherPetCore
+    /// @dev v3 对称化 + 资金池守恒 + 全审计事件：
+    ///        1. 资金池：挑战内部净零（双方各 -amount，赢家 +2*amount），totalVaultLocked 不动
+    ///        2. 记账：发 3 条 VaultBalanceChanged（挑战者扣 / 防御者扣 / 赢家加），off-chain indexer 可精确重放
+    ///        3. 安全：0 外部 token 调用 → 无重入面；amount 上限受 uint128 / 2 钳制（payout 防溢出）
+    ///        4. HA：纯链上结算，无任何 oracle/外部依赖
     function challenge(
         address defender,
         uint128 amount
@@ -171,24 +183,52 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
         if (amount < MIN_STAKE_PER_BATTLE) {
             revert AmountBelowMin(amount, MIN_STAKE_PER_BATTLE);
         }
+        // payout = amount * 2 防溢出（uint128 max ≈ 3.4e38；超过一半即拒绝）
+        if (amount > type(uint128).max / 2) {
+            revert AmountBelowMin(amount, type(uint128).max / 2);
+        }
+        Vault storage cV = _vaults[msg.sender];
         Vault storage dV = _vaults[defender];
+        if (cV.balance < amount)
+            revert InsufficientVaultBalance(cV.balance, amount);
         if (dV.balance < amount)
             revert InsufficientVaultBalance(dV.balance, amount);
 
-        // ===== Effects (snapshot before interactions) =====
+        // ===== Effects (no external interactions follow) =====
         uint256 battleId = ++nextBattleId;
-        dV.balance -= amount;
-        dV.lastUpdated = uint64(block.timestamp);
+        uint64 ts = uint64(block.timestamp);
+        uint128 newCBal;
+        uint128 newDBal;
+        unchecked {
+            // 已通过 Checks 保证不下溢
+            newCBal = cV.balance - amount;
+            newDBal = dV.balance - amount;
+        }
+        cV.balance = newCBal;
+        cV.lastUpdated = ts;
+        dV.balance = newDBal;
+        dV.lastUpdated = ts;
+        // 审计事件：挑战者 / 防御者各 -amount
+        emit VaultBalanceChanged(msg.sender, newCBal, -int128(amount));
+        emit VaultBalanceChanged(defender, newDBal, -int128(amount));
 
         // 50/50 链上随机
         winner = _drawWinner(msg.sender, defender, amount, battleId);
         address loser = (winner == defender) ? msg.sender : defender;
 
         // 战绩
-        _vaults[winner].wins += 1;
+        Vault storage wV = _vaults[winner];
+        wV.wins += 1;
         _vaults[loser].losses += 1;
 
+        // 派奖：vault 内部簿记，无外部转账。payout 已防溢出
         uint128 payout = amount * 2;
+        uint128 newWBal = wV.balance + payout;
+        wV.balance = newWBal;
+        wV.lastUpdated = ts;
+        emit VaultBalanceChanged(winner, newWBal, int128(payout));
+
+        // totalVaultLocked 净零：-amount -amount +2*amount = 0，无需更新
 
         // 记录
         _battles[battleId] = BattleLog({
@@ -197,7 +237,7 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
             defender: defender,
             amount: amount,
             winner: winner,
-            timestamp: uint64(block.timestamp),
+            timestamp: ts,
             blockNumber: uint64(block.number)
         });
         _userBattles[msg.sender].push(battleId);
@@ -205,24 +245,6 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
 
         totalBattles += 1;
         totalVolume += payout;
-
-        // ===== Interactions (last) =====
-        // 1. 收 B 押金（必须先收，避免 B 不给钱直接拿奖）
-        stakeTokenAddr.safeTransferFrom(msg.sender, address(this), amount);
-
-        // 2. 派奖
-        if (winner == defender) {
-            // A 赢：奖金进 A 的 vault（含 A 自己原本押的 amount + B 输的 amount）
-            _vaults[defender].balance += payout;
-            emit VaultBalanceChanged(
-                defender,
-                _vaults[defender].balance,
-                int128(payout)
-            );
-        } else {
-            // B 赢：直接打给 B
-            stakeTokenAddr.safeTransfer(msg.sender, payout);
-        }
 
         emit BattleResolved(battleId, msg.sender, defender, amount, winner);
     }
@@ -387,6 +409,20 @@ contract CipherPetCore is ERC721, ReentrancyGuard, ICipherPetCore {
     /// @inheritdoc ICipherPetCore
     function stakeToken() external view override returns (address) {
         return address(stakeTokenAddr);
+    }
+
+    /// @inheritdoc ICipherPetCore
+    /// @dev 资金池健康度自检：surplus 应≥0；如有人意外 transfer USDT 进合约，surplus>0。
+    ///      该字段对未来 governance 决定是否回收 surplus 提供数据，当前 immutable，surplus 不可提走。
+    function getPoolStatus()
+        external
+        view
+        override
+        returns (uint256 heldUSDT, uint128 lockedUSDT, uint256 surplus)
+    {
+        heldUSDT = stakeTokenAddr.balanceOf(address(this));
+        lockedUSDT = totalVaultLocked;
+        surplus = heldUSDT >= uint256(lockedUSDT) ? heldUSDT - uint256(lockedUSDT) : 0;
     }
 
     // =============================================================
