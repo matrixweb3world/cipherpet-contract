@@ -1,0 +1,44 @@
+{
+  "version": "3.0.0",
+  "deployedAt": "2026-05-13T13:33:43Z",
+  "deployer": "0x1Cb8CcF2c03D271Fc7Feb9c097C4d0478A2f1106",
+  "changelog": "v3: symmetric vault challenge (0 external ERC20 calls in challenge path), totalVaultLocked public counter, getPoolStatus() view, 3x VaultBalanceChanged audit events per challenge, uint128/2 payout overflow guard",
+  "networks": {
+    "xlayer_mainnet": {
+      "chainId": 196,
+      "rpcUrl": "https://rpc.xlayer.tech",
+      "explorerUrl": "https://www.oklink.com/xlayer",
+      "CipherPetCore": "0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e",
+      "stakeToken": "0x779Ded0c9e1022225f8E0630b35a9b54bE713736",
+      "stakeTokenSymbol": "USDT",
+      "stakeTokenDecimals": 6,
+      "status": "production_v3",
+      "deployTx": "0x791738aba7a2a0bee913b8a44bdfa0ec4caa5031eabac47e18b700d08f0eb746",
+      "constructorArgs": "0x000000000000000000000000779ded0c9e1022225f8e0630b35a9b54be713736",
+      "compiler": {
+        "version": "0.8.24",
+        "optimizer": { "enabled": true, "runs": 200 },
+        "evmVersion": "paris",
+        "viaIR": false
+      },
+      "constants": {
+        "MIN_STAKE_PER_BATTLE": "10000",
+        "MAX_PERSONA_TYPE": 7,
+        "MAX_QUOTE_LENGTH": 64,
+        "MAX_NICKNAME_LENGTH": 32
+      },
+      "tests": {
+        "unit": 36,
+        "invariant": 4,
+        "fuzzCalls": 12800,
+        "reverts": 0
+      }
+    }
+  },
+  "legacy": {
+    "v2": "0x1e58374A103BB37613586B79f7c9aA90fb1b6d26",
+    "v0_8": "0xe639d8A5C3ABA8F74070BB2eA383b11CBc9568B7",
+    "v0_7": "0x34dB2d8d59757eD613a209683e60F9878b95F9D9",
+    "_note": "v0.7 / v0.8 / v2 已停用。v3 是当前生产版本。"
+  }
+}

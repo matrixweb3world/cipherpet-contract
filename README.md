@@ -13,10 +13,12 @@
 
 | 合约 | 地址 |
 |------|------|
-| **CipherPetCore v2** | [`0x1e58374A103BB37613586B79f7c9aA90fb1b6d26`](https://www.oklink.com/xlayer/address/0x1e58374A103BB37613586B79f7c9aA90fb1b6d26) |
+| **CipherPetCore v3** | [`0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e`](https://www.oklink.com/xlayer/address/0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e) |
 | USDT (stake token) | [`0x779Ded0c9e1022225f8E0630b35a9b54bE713736`](https://www.oklink.com/xlayer/address/0x779Ded0c9e1022225f8E0630b35a9b54bE713736) |
 
-部署时间: 2026-05-13
+部署时间: 2026-05-13（v3 对称 vault 升级）
+
+历史版本：v2 [`0x1e58374A103BB37613586B79f7c9aA90fb1b6d26`](https://www.oklink.com/xlayer/address/0x1e58374A103BB37613586B79f7c9aA90fb1b6d26)（已停用，资产请迁移至 v3）
 
 ---
 
@@ -32,6 +34,19 @@
 
 ---
 
+## v3 改动（vs v2）
+
+| 维度 | v2 | v3 |
+|---|---|---|
+| `challenge()` 资金路径 | 挑战者押金外部 `safeTransferFrom`，赢家奖金外部 `safeTransfer` | **双方押金均从 vault 扣减、赢家奖金回 vault**（0 外部 token 调用） |
+| 重入面 | challenge 路径仍有 2 笔外部调用 | **0 外部调用 → 0 重入面** |
+| 资金池可观测性 | 仅靠 `USDT.balanceOf(core)` | 新增 `totalVaultLocked` 公开计数器 + `getPoolStatus()` 三元组（held / locked / surplus） |
+| 审计事件 | 1 条 `BattleResolved` | 额外发 **3 条** `VaultBalanceChanged`（挑战者扣 / 防御者扣 / 赢家加），可链下精确重放 |
+| 溢出守卫 | 依赖 0.8+ checked | 显式 `amount > type(uint128).max / 2` 拒绝（payout = amount × 2 防溢出） |
+| 不变量 | 资金守恒 + 计数稳定 | 追加 `TotalVaultLockedMatchesSum` / `HeldGECounter` |
+
+**为什么 v3**：v2 的 challenge 仍依赖外部 ERC20 调用，理论上对 fee-on-transfer / blacklist / 恶意 token 有暴露；v3 把 challenge 完全 vault-internal 化，结算路径不触碰 ERC20，唯一外部调用集中在 `deposit / withdraw`。
+
 ## v2 改动（vs v1）
 
 | 维度 | v1 | v2 |
@@ -41,8 +56,6 @@
 | `VAULT_CAP` | 1000 USDT | **删除**（无上限） |
 | 错误码 | `AmountOutOfRange(amount, min, max)` | `AmountBelowMin(amount, min)` |
 | 错误码 | `VaultCapExceeded(would, cap)` | 删除 |
-
-**为什么 v2**：v1 的 `MAX_STAKE` / `VAULT_CAP` 是 hackathon 原型期的人为常量；v2 后靠链上经济原理（被挑战者 vault 余额 + ERC-20 总量 + uint128 上限）自然约束，更接近真实 DeFi 设计。
 
 ---
 
@@ -58,7 +71,7 @@
 |---|---|
 | `src/CipherPetCore.sol` | 主合约（~418 行 · 唯一含资产逻辑的文件） |
 | `src/ICipherPetCore.sol` | 接口 / structs / errors / events |
-| `script/DeployMainnetV2.s.sol` | mainnet 部署脚本（构造参数 + chainId 校验） |
+| `script/DeployMainnetV3.s.sol` | mainnet 部署脚本（构造参数 + chainId 校验） |
 
 **Out-of-scope**
 
@@ -71,7 +84,7 @@
 |---|---|
 | Solidity | `0.8.24` · optimizer `enabled` (200 runs) · EVM `paris` · via_ir `false` |
 | 网络 | X Layer mainnet · chainId `196`（OP-Stack rollup · 单 sequencer） |
-| 主合约 | `0x1e58374A103BB37613586B79f7c9aA90fb1b6d26` |
+| 主合约 | `0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e` |
 | 押注代币 | XLayer USDT (USD₮0) `0x779Ded0c9e1022225f8E0630b35a9b54bE713736` · 6 decimals |
 | Admin / Upgrade | **均无** · 部署后参数 immutable，0 个 owner-only 函数 |
 | 协议费 | **0**（合约不留任何利润，纯 P2P 中转） |
@@ -94,8 +107,8 @@
 ```
 forge test
 ═════════════════════════════════════════════════════════════════
-Ran 31 unit tests · 31 passed · 0 failed
-Ran 2 invariant tests · 256 runs × 50 depth = 12800 调用 · 0 reverts
+Ran 36 unit tests · 36 passed · 0 failed
+Ran 4 invariant tests · 256 runs × 50 depth = 12800 调用 · 0 reverts
 ```
 
 CI profile 进一步扩为 `fuzz=4096` · `invariant runs=1024, depth=100`。
@@ -188,7 +201,7 @@ cp .env.example .env
 # 填入 PRIVATE_KEY + XLAYER_RPC_URL
 
 source .env
-forge script script/DeployMainnetV2.s.sol:DeployMainnetV2 \
+forge script script/DeployMainnetV3.s.sol:DeployMainnetV3 \
   --rpc-url $XLAYER_RPC_URL \
   --private-key $PRIVATE_KEY \
   --broadcast --slow
@@ -202,14 +215,14 @@ forge script script/DeployMainnetV2.s.sol:DeployMainnetV2 \
 
 ```bash
 mkdir -p verification
-forge verify-contract 0x1e58374A103BB37613586B79f7c9aA90fb1b6d26 \
+forge verify-contract 0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e \
   src/CipherPetCore.sol:CipherPetCore \
   --chain 196 \
-  --show-standard-json-input > verification/standard-input.json
+  --show-standard-json-input > verification/standard-input-v3.json
 ```
 
 **手动上传到 OKLink**：
-1. 打开 https://www.oklink.com/xlayer/address/0x1e58374A103BB37613586B79f7c9aA90fb1b6d26
+1. 打开 https://www.oklink.com/xlayer/address/0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e
 2. 「Verify and Publish」→ Standard-Json-Input
 3. Compiler: `v0.8.24` · Optimization: `enabled (200 runs)`
 4. Constructor args: `0x000000000000000000000000779Ded0c9e1022225f8E0630b35a9b54bE713736`
@@ -275,15 +288,16 @@ error InvalidTokenAddress();
 ```
 cipherpet-contract/
 ├── src/
-│   ├── CipherPetCore.sol         # 主合约（v2）
+│   ├── CipherPetCore.sol         # 主合约（v3 · symmetric vault）
 │   └── ICipherPetCore.sol        # 接口 + structs + errors + events
 ├── test/
-│   ├── CipherPetCore.t.sol       # 31 单元测试
-│   ├── Invariant.t.sol           # 2 fuzz invariant（资金守恒 + count 稳定）
+│   ├── CipherPetCore.t.sol       # 36 单元测试
+│   ├── Invariant.t.sol           # 4 fuzz invariant（资金守恒 + 计数稳定 + totalVaultLocked 一致性）
 │   └── MockUSDT.sol              # 本地 ERC-20 mock
 ├── script/
 │   ├── Deploy.s.sol              # 通用部署（部署 MockUSDT + Core，用于 testnet）
-│   ├── DeployMainnetV2.s.sol     # mainnet 专用（复用真 USDT）
+│   ├── DeployMainnetV2.s.sol     # v2 历史脚本（已停用，保留供参考）
+│   ├── DeployMainnetV3.s.sol     # mainnet 专用（复用真 USDT）
 │   └── SmokeTest.s.sol           # 部署后端到端冒烟
 ├── DESIGN.md                     # 完整设计文档
 ├── foundry.toml
