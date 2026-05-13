@@ -1,0 +1,23 @@
+# Foundry
+out/
+cache/
+broadcast/
+*.log
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Local
+deployment.json
+verification/
+
+# Submodule build artifacts (但保留 .gitmodules)
+lib/forge-std/out/
+lib/openzeppelin-contracts/build/
