@@ -46,18 +46,48 @@
 
 ---
 
-## 安全审计（专业角度）
+## 安全审计
 
-| 风险维度 | 缓解 |
+> 本节为审计方进入仓库前的简报。完整 spec 见 [DESIGN.md](./DESIGN.md)，漏洞上报流程见 [SECURITY.md](./SECURITY.md)。
+
+### 审计范围
+
+**In-scope（需审计）**
+
+| 文件 | 说明 |
 |---|---|
-| **重入攻击** | `ReentrancyGuard` + CEI 模式（Checks-Effects-Interactions） |
-| **整数溢出** | Solidity 0.8+ checked arithmetic + `uint128` 上限 3.4e38 >> USDT 总流通量 |
-| **Soulbound 强制** | `transfer / safeTransferFrom / approve / setApprovalForAll` 全 override → revert |
-| **SafeERC20** | OpenZeppelin SafeERC20 防 USDT 非标准 return false |
-| **链上随机** | `keccak256(blockhash + prevrandao + tx.origin + ...)` · 50/50 PvP 操纵收益有限 |
-| **DoS via gas** | view 函数全 pagination（`getUserBattles(offset, limit)` 等） |
-| **资金守恒** | `invariant_VaultSolvency` —— 合约持有 USDT == 所有 vault 余额之和 |
-| **总数稳定** | `invariant_TotalSummonedStable` —— 总召唤数 == `_allSummoned.length` |
+| `src/CipherPetCore.sol` | 主合约（~418 行 · 唯一含资产逻辑的文件） |
+| `src/ICipherPetCore.sol` | 接口 / structs / errors / events |
+| `script/DeployMainnetV2.s.sol` | mainnet 部署脚本（构造参数 + chainId 校验） |
+
+**Out-of-scope**
+
+- `test/`、`script/Deploy.s.sol`、`script/SmokeTest.s.sol`（不上生产）
+- `lib/openzeppelin-contracts` v5.6.1、`lib/forge-std` v1.16.1（依赖原厂审计）
+
+### 编译与部署信息
+
+| 项 | 值 |
+|---|---|
+| Solidity | `0.8.24` · optimizer `enabled` (200 runs) · EVM `paris` · via_ir `false` |
+| 网络 | X Layer mainnet · chainId `196`（OP-Stack rollup · 单 sequencer） |
+| 主合约 | `0x1e58374A103BB37613586B79f7c9aA90fb1b6d26` |
+| 押注代币 | XLayer USDT (USD₮0) `0x779Ded0c9e1022225f8E0630b35a9b54bE713736` · 6 decimals |
+| Admin / Upgrade | **均无** · 部署后参数 immutable，0 个 owner-only 函数 |
+| 协议费 | **0**（合约不留任何利润，纯 P2P 中转） |
+
+### 已有安全机制（请审计方逐项验证）
+
+| 维度 | 实现 |
+|---|---|
+| **重入防护** | `deposit / withdraw / challenge` 均 `nonReentrant` + CEI 模式 |
+| **整数安全** | Solidity 0.8+ checked arithmetic · `uint128` 上限 ≈ 3.4e38 >> USDT 总流通 |
+| **Soulbound** | `_update` override 拦截 `from!=0 && to!=0` · `approve / setApprovalForAll` 显式 revert |
+| **ERC-20 兼容** | 全程 `SafeERC20.safeTransfer / safeTransferFrom` |
+| **资金守恒** | invariant fuzz：`USDT.balanceOf(core) >= Σ vault.balance` |
+| **计数稳定** | invariant fuzz：`totalSummoned == _allSummoned.length` |
+| **View DoS 防护** | `getUserBattles / getRecentBattles / getChallengeableTargets` 均带 `offset/limit` |
+| **零信任** | 无 owner / 无 Pausable / 无 Timelock / 无 Proxy |
 
 ### 测试覆盖
 
@@ -65,10 +95,73 @@
 forge test
 ═════════════════════════════════════════════════════════════════
 Ran 31 unit tests · 31 passed · 0 failed
-Ran 2 invariant tests · 256 runs × 50 calls = 12800 调用 · 0 reverts
+Ran 2 invariant tests · 256 runs × 50 depth = 12800 调用 · 0 reverts
 ```
 
-12800 次随机调用 0 失败，证明 v2 阈值改动后 **资金守恒 + 总数稳定** 两条核心不变量仍然 hold。
+CI profile 进一步扩为 `fuzz=4096` · `invariant runs=1024, depth=100`。
+
+### 需要审计的重点议题
+
+#### A. 链上随机（最高优先级）
+
+```solidity
+seed = keccak256(challenger, defender, amount, blockhash(N-1), timestamp, prevrandao, battleId)
+winner = (uint256(seed) & 1) == 0 ? defender : challenger
+```
+
+- **可预演 / grinding**：challenger 可在签名前以 `eth_call` 模拟 —— 输则不发、赢则发，循环到必赢（仅付 RPC + 失败 tx 的 gas）。需要审计方给出经济攻击 PoC：在 XLayer gas 价格下，攻击者把胜率从 50% 拉到 X% 的实际成本。
+- **sequencer 抢跑**：X Layer 单 sequencer 可观测 mempool 并预模拟，理论上可调序谋利。50/50 PvP 场景操纵上限请审计方书面确认。
+- **是否建议引入** commit-reveal 或 VRF（Pyth / Chainlink）—— 若团队接受 trade-off，希望以书面 risk acceptance 形式记录。
+
+#### B. Soulbound 不可逃逸
+
+- `_update` 只以 `from != address(0) && to != address(0)` 拦截 transfer —— 需确认覆盖 OZ v5 全部 transfer 路径（含 `safeTransferFrom` 重载、未来 OZ 升级潜在新路径）。
+- 内部 `_approve / _setApprovalForAll` 是否会被其他继承函数间接调用绕过。
+- **无 burn**：合约不暴露任何销毁路径，是 feature；请审计确认确实不可达。
+
+#### C. CEI 与跨函数重入
+
+- `summon` 未标 `nonReentrant`，且 `_safeMint` 会回调 `onERC721Received` —— 审计需评估回调中跨函数副作用（`_summoned[msg.sender] = true` 已置位先于 mint，理论上 safe，但希望书面确认）。
+- `challenge` 内 `safeTransferFrom(challenger)` 排在 effects 之后、winner 派奖之前 —— allowance 不足整笔 revert，但希望审计 walk through ordering 边界。
+- **XLayer USDT (USD₮0) 兼容性**：是否存在 fee-on-transfer / rebase / blacklist 行为，若有则会打破 `invariant_VaultSolvency`。
+
+#### D. 整数 / cast 安全
+
+- `VaultBalanceChanged(..., int128 delta)` 中 `int128(amount)` 隐式 cast：当 `amount > 2^127-1` 会变负值（USDT 6 decimals 下实际不可达，但缺少显式 safe cast）。
+- `payout = amount * 2`：`uint128` × 2，溢出由 0.8+ checked 自动 revert，但希望审计确认任何 `amount` 入口都不会路径绕过此 check。
+
+#### E. View / 存储增长
+
+- `_allSummoned`（全局）与 `_userBattles[user]`（按用户）数组**无限增长**、无 prune 机制。
+- `getChallengeableTargets` 线性扫描全量 summoned —— view-only，不会 grief 链上写入，但需确认前端在用户量上规模化后是否可能 OOG。
+
+#### F. 经济不变量
+
+已通过 fuzz 验证 `contract balance >= Σ vault.balance`。希望审计补充更严格的等式不变量证明：
+
+```
+∀ challenge: Δ(contract USDT) ∈ {0, -2·amount}
+∀ deposit:   Δ(contract USDT) == +amount
+∀ withdraw:  Δ(contract USDT) == -amount
+任意时刻：contract balance == Σ vault.balance（恒等而非 ≥）
+```
+
+#### G. 不可升级 / 无 admin 的影响范围
+
+部署后无 Pausable、无 Timelock、无 Upgrade Proxy。**任何 Medium+ 漏洞 = 必须重新部署 + 迁移用户资产**。请审计方在严重度评分时显式按"无热修"口径打分。
+
+### 已声明的设计取舍（非漏洞）
+
+| 取舍 | 理由 |
+|---|---|
+| 链上随机不抗 sequencer 操纵 | 50/50 PvP 操纵收益有限，团队接受 |
+| 无 admin / 不可升级 | trust-minimization 优先于运维便利 |
+| Soulbound 永久不可转 / 不可 burn | 协议核心 feature，非缺陷 |
+| 无 stake / vault 上限（v2 移除） | 靠 ERC-20 总量 + `uint128` 自然约束 |
+
+### 漏洞上报
+
+请走 [SECURITY.md](./SECURITY.md) 私下渠道，**不要**在 GitHub Issue / PR 公开披露。
 
 ---
 
