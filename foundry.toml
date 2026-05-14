@@ -28,6 +28,11 @@ fail_on_revert = false
 fuzz = { runs = 4096 }
 invariant = { runs = 1024, depth = 100 }
 
+# 严格档：handler 必无 revert，验证合法路径下系统不破
+[profile.strict]
+fuzz = { runs = 4096 }
+invariant = { runs = 4096, depth = 200, fail_on_revert = true }
+
 # ============ 网络配置 ============
 
 [rpc_endpoints]

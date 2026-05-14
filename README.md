@@ -104,14 +104,30 @@
 
 ### 测试覆盖
 
+详见 [AUDIT-READINESS.md](./AUDIT-READINESS.md) · 完整方案 [TEST-PLAN.md](./TEST-PLAN.md)
+
 ```
-forge test
-═════════════════════════════════════════════════════════════════
-Ran 36 unit tests · 36 passed · 0 failed
-Ran 4 invariant tests · 256 runs × 50 depth = 12800 调用 · 0 reverts
+forge test                                # 11 套件 · 111 tests · ALL PASS · ~4s
+FOUNDRY_PROFILE=strict forge test \
+  --match-path "test/invariant/*"         # 8 invariants × 4096 × 200 = 819,200 调用 · 0 reverts
+forge test --match-path "test/fork/*"     # 5 mainnet fork e2e · 真实 USD₮0
 ```
 
-CI profile 进一步扩为 `fuzz=4096` · `invariant runs=1024, depth=100`。
+| 维度 | 数值 |
+|---|---|
+| 默认档 | **111/0/0** (passed/failed/skipped) |
+| 严格档 invariant | **819,200 调用 · 0 reverts**（`fail_on_revert=true`） |
+| Fork e2e | **5/5**（XLayer mainnet 真实 USD₮0） |
+| 行覆盖 | **100.00%** (156/156) |
+| 分支覆盖 | **100.00%** (25/25) |
+| 函数覆盖 | **100.00%** (23/23) |
+
+**核心不变量**（INV-1 ~ INV-12）：
+
+- `totalVaultLocked == Σ _vaults[u].balance`（强等式）
+- `USDT.balanceOf(core) ≥ totalVaultLocked`（偿付能力）
+- `Δ(totalVaultLocked) == 0` after challenge（资金池净零）
+- USD₮0 无 fee-on-transfer / rebase（fork 验证）
 
 ### 需要审计的重点议题
 

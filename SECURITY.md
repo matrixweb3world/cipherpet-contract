@@ -2,7 +2,7 @@
 
 ## 上报漏洞
 
-如果你发现 `CipherPetCore` 合约（已部署在 X Layer mainnet `0x1e58374A103BB37613586B79f7c9aA90fb1b6d26`）的安全漏洞，**请不要直接开 GitHub Issue 公开披露**——这可能导致用户资金被攻击者抢先利用。
+如果你发现 `CipherPetCore` 合约（已部署在 X Layer mainnet `0xF09877E72E1b133524DE3491DD1BBF89CcF9BF0e`，v3 生产版本）的安全漏洞，**请不要直接开 GitHub Issue 公开披露**——这可能导致用户资金被攻击者抢先利用。
 
 请通过以下渠道私下联系项目方：
 - 邮件：`security@0xsoul.fun`（占位 · 替换为你的真实邮箱）
@@ -17,7 +17,7 @@
 
 - `src/CipherPetCore.sol`
 - `src/ICipherPetCore.sol`
-- `script/DeployMainnetV2.s.sol`
+- `script/DeployMainnetV3.s.sol`
 
 ## 在审计范围外（建议不要花时间）
 
@@ -32,15 +32,19 @@
 
 ## 测试覆盖
 
+详见 [AUDIT-READINESS.md](./AUDIT-READINESS.md) · 测试方案 [TEST-PLAN.md](./TEST-PLAN.md)
+
 ```
-forge test
-═════════════════════════════════════════════════════════════════
-Ran 31 unit tests · 31 passed
-Ran 2 invariant tests · 256 runs × 50 calls = 12800 调用 · 0 reverts
+forge test                                  # 11 套件 · 111 tests · ALL PASS
+FOUNDRY_PROFILE=strict forge test \
+  --match-path "test/invariant/*"           # 819,200 调用 · 0 reverts
+forge test --match-path "test/fork/*"       # XLayer mainnet 真实 USD₮0 e2e
+forge coverage                              # Lines/Statements/Branches/Funcs 100%
 ```
 
-核心不变量：
-- **`invariant_VaultSolvency`**：合约持有 USDT == sum(vault.balance)
-- **`invariant_TotalSummonedStable`**：totalSummoned == _allSummoned.length
+核心不变量（v3）：
+- **INV-1**: `totalVaultLocked == Σ _vaults[u].balance`（强等式）
+- **INV-2**: `USDT.balanceOf(core) ≥ totalVaultLocked`（偿付能力）
+- **INV-6**: challenge 前后 `Δ(totalVaultLocked) == 0`（资金池净零）
 
-12800 次随机 fuzz 调用 0 失败 → 资金守恒 + 计数稳定在所有可达状态下都 hold。
+819,200 次随机 fuzz 调用（strict 档 `fail_on_revert=true`）0 reverts → 资金池簿记、对称 vault 守恒在所有可达状态下都 hold。

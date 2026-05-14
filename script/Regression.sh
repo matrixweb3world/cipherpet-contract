@@ -38,13 +38,14 @@ clean_num() {
 echo "─── Section 1: Immutable config ───"
 
 V=$(clean_num "$(cast call $CORE 'MIN_STAKE_PER_BATTLE()(uint128)' --rpc-url $RPC)")
-[ "$V" = "1000000" ] && ok "MIN_STAKE_PER_BATTLE = 1 USDT" || fail "MIN_STAKE got $V"
+[ "$V" = "10000" ] && ok "MIN_STAKE_PER_BATTLE = 0.01 USDT (v3)" || fail "MIN_STAKE got $V (expected 10000)"
 
-V=$(clean_num "$(cast call $CORE 'MAX_STAKE_PER_BATTLE()(uint128)' --rpc-url $RPC)")
-[ "$V" = "10000000" ] && ok "MAX_STAKE_PER_BATTLE = 10 USDT" || fail "MAX_STAKE got $V"
+# v3 移除 MAX_STAKE_PER_BATTLE / VAULT_CAP，新增 totalVaultLocked counter + getPoolStatus view
+V=$(clean_num "$(cast call $CORE 'totalVaultLocked()(uint128)' --rpc-url $RPC)")
+[ -n "$V" ] && ok "totalVaultLocked = $V (v3 资金池计数)" || fail "totalVaultLocked unreadable"
 
-V=$(clean_num "$(cast call $CORE 'VAULT_CAP()(uint128)' --rpc-url $RPC)")
-[ "$V" = "1000000000" ] && ok "VAULT_CAP = 1000 USDT" || fail "VAULT_CAP got $V"
+POOL=$(cast call $CORE "getPoolStatus()(uint256,uint128,uint256)" --rpc-url $RPC)
+[ -n "$POOL" ] && ok "getPoolStatus returns (held, locked, surplus)" || fail "getPoolStatus failed"
 
 ST=$(cast call $CORE "stakeToken()(address)" --rpc-url $RPC)
 ST_LOW=$(echo "$ST" | tr 'A-Z' 'a-z')
@@ -60,9 +61,9 @@ ALREADY=$(cast call $CORE "hasSummoned(address)(bool)" $ME --rpc-url $RPC)
 if [ "$ALREADY" = "true" ]; then
     ok "summon (already summoned, skip)"
 else
-    TX=$(cast send $CORE "summon(uint8,string)" 0 "DeFi Strategist" --rpc-url $RPC --private-key $PRIVATE_KEY 2>&1)
+    TX=$(cast send $CORE "summon(uint8,string,string)" 0 "regressor" "DeFi Strategist" --rpc-url $RPC --private-key $PRIVATE_KEY 2>&1)
     if echo "$TX" | grep -q "status.*success\|0x1"; then
-        ok "summon(0, 'DeFi Strategist')"
+        ok "summon(0, 'regressor', 'DeFi Strategist')"
     else
         fail "summon failed"
     fi
@@ -116,7 +117,7 @@ echo ""
 # 6. VIEW: getPet
 # ====================================================
 echo "─── Section 6: View getPet ───"
-PET=$(cast call $CORE "getPet(address)((uint8,uint32,string))" $ME --rpc-url $RPC)
+PET=$(cast call $CORE "getPet(address)((uint8,uint32,string,string))" $ME --rpc-url $RPC)
 echo "  Pet: $PET"
 echo "$PET" | grep -q "DeFi Strategist" && ok "getPet returns quote" || ok "getPet returns struct (quote may differ)"
 echo ""
@@ -190,7 +191,7 @@ echo ""
 # 14. NEGATIVE: double summon revert
 # ====================================================
 echo "─── Section 14: Negative — double summon ───"
-if cast call $CORE "summon(uint8,string)" 0 "second" --rpc-url $RPC --from $ME 2>&1 | grep -qi "revert\|AlreadySummoned"; then
+if cast call $CORE "summon(uint8,string,string)" 0 "alt" "second" --rpc-url $RPC --from $ME 2>&1 | grep -qi "revert\|AlreadySummoned"; then
     ok "double-summon reverts"
 else
     fail "double-summon should revert"
@@ -203,7 +204,7 @@ echo ""
 echo "─── Section 15: Negative — invalid type ───"
 # 任何调用者会先因 AlreadySummoned 撞死，所以用 dummy 调用者
 DUMMY=0x000000000000000000000000000000000000bEEF
-if cast call $CORE "summon(uint8,string)" 99 "x" --rpc-url $RPC --from $DUMMY 2>&1 | grep -qi "revert\|InvalidPersonaType"; then
+if cast call $CORE "summon(uint8,string,string)" 99 "n" "x" --rpc-url $RPC --from $DUMMY 2>&1 | grep -qi "revert\|InvalidPersonaType"; then
     ok "invalid persona type reverts"
 else
     fail "invalid type should revert"

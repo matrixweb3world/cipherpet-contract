@@ -28,10 +28,22 @@
         "MAX_NICKNAME_LENGTH": 32
       },
       "tests": {
-        "unit": 36,
-        "invariant": 4,
-        "fuzzCalls": 12800,
-        "reverts": 0
+        "unit": 87,
+        "invariant": 12,
+        "fuzz": 7,
+        "fork": 5,
+        "total": 111,
+        "passed": 111,
+        "failed": 0,
+        "skipped": 0,
+        "strictInvariantCalls": 819200,
+        "strictReverts": 0,
+        "coverage": {
+          "lines": "100.00%",
+          "statements": "100.00%",
+          "branches": "100.00%",
+          "functions": "100.00%"
+        }
       }
     }
   },
